@@ -422,6 +422,126 @@ jobs:
           version: ${{ inputs.version }}
           allow_version_mismatch: true
 
+      - name: Enable KPM for meow SukiSU Nova
+        if: ${{ inputs.brand_name == 'meow' && inputs.version == 'android16-6.12' && (inputs.root_flavor == 'sukisu-ultra' || inputs.root_flavor == 'SukiSU-Ultra') }}
+        shell: bash
+        working-directory: ${{ github.workspace }}/kernel/common
+        run: |
+          set -euo pipefail
+          grep -q '^config KPM        env:
+          SOURCE_DATE_EPOCH: ${{ env.SOURCE_DATE_EPOCH }}
+          KBUILD_BUILD_TIMESTAMP: ${{ env.KBUILD_BUILD_TIMESTAMP }}
+          KBUILD_BUILD_USER: ${{ (inputs.version == 'android15-6.6' || inputs.version == 'android16-6.12' || inputs.version == 'android17-6.18') && 'kleaf' || 'build-user' }}
+          KBUILD_BUILD_HOST: build-host
+        uses: ./.github/actions/build-kernel
+        with:
+          version: ${{ inputs.version }}
+          page_size: ${{ inputs.page_size }}
+
+      - name: ABI gate
+        # Compares Module.symvers CRCs against the stock ABI of the tree that was
+        # built and fails on any symbol whose CRC moved.
+        uses: ./.github/actions/abi-gate
+        with:
+          version: ${{ inputs.version }}
+          date: ${{ inputs.os_patch_level }}
+
+      - name: Extract the built .config
+        if: always()
+        uses: ./.github/actions/extract-the-built-config
+      - name: Verify the fragment landed in .config
+        uses: ./.github/actions/verify-fragment
+
+      - name: Build and embed pinned Nova KPM runtime
+        if: ${{ inputs.brand_name == 'meow' && inputs.version == 'android16-6.12' && (inputs.root_flavor == 'sukisu-ultra' || inputs.root_flavor == 'SukiSU-Ultra') }}
+        shell: bash
+        env:
+          KP_COMMIT: 1c5b608916357ac86a94cc736e235db1fac4a29d
+        run: |
+          set -euo pipefail
+          # Match Nova's kernel-only bridge ABI v2; release 0.14.0 uses v1.
+          git clone --no-checkout https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git nova-kpm
+          git -C nova-kpm checkout --detach "$KP_COMMIT"
+          test "$(git -C nova-kpm rev-parse HEAD)" = "$KP_COMMIT"
+          python3 - <<'PY'
+          import pathlib, re
+          nova = pathlib.Path('kernel/SukiSU-Ultra/kernel/extension/kpm/bridge.h').read_text()
+          kp = pathlib.Path('nova-kpm/kernel/patch/sukisu/supercall.h').read_text()
+          for name in ('SUKISU_KPM_SUPERCALL_MAGIC', 'SUKISU_KPM_SUPERCALL_MAGIC2',
+                       'SUKISU_KPM_SUPERCALL_MAGIC3', 'SUKISU_KPM_ABI_VERSION'):
+              pattern = rf'^#define {name} (\S+)'
+              assert re.search(pattern, nova, re.M)[1] == re.search(pattern, kp, re.M)[1], name
+          PY
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-aarch64-linux-gnu cmake zlib1g-dev
+          make -C nova-kpm/kernel TARGET_COMPILE=aarch64-linux-gnu- hdr kpimg -j2
+          cmake -S nova-kpm/tools -B nova-kpm/tools/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build nova-kpm/tools/build -j2
+          cfg=built.config
+          grep -qx 'CONFIG_KPM=y' "$cfg"
+          grep -qx 'CONFIG_ARM64_4K_PAGES=y' "$cfg"
+          cp AnyKernel3/Image nova-kpm/Image.unpatched
+          nova-kpm/tools/build/kptools -p -i nova-kpm/Image.unpatched -k nova-kpm/kernel/kpimg -o nova-kpm/Image.patched
+          test -s nova-kpm/Image.patched
+          nova-kpm/tools/build/kptools -l -i nova-kpm/Image.patched > nova-kpm/kpm-image-info.txt
+          nova-kpm/tools/build/kptools -u -i nova-kpm/Image.patched -o nova-kpm/Image.roundtrip
+          cmp nova-kpm/Image.unpatched nova-kpm/Image.roundtrip
+          cp nova-kpm/Image.patched AnyKernel3/Image
+          printf 'Nova KPM runtime source: %s\n' "$KP_COMMIT" > AnyKernel3/KPM-PROVENANCE.txt
+          sha256sum nova-kpm/Image.unpatched AnyKernel3/Image >> AnyKernel3/KPM-PROVENANCE.txt
+          cat nova-kpm/kpm-image-info.txt >> AnyKernel3/KPM-PROVENANCE.txt
+
+      - name: Consolidated Build Summary
+        id: build-summary
+        if: always()
+        uses: ./.github/actions/build-summary
+        with:
+          job_status: ${{ job.status }}
+          file_name: ${{ steps.extract.outputs.file_name }}
+          kernel_version: ${{ inputs.kernel_version }}
+          sublevel: ${{ inputs.sublevel }}
+          android_version: ${{ inputs.android_version }}
+          os_patch_level: ${{ inputs.os_patch_level }}
+          variant: ${{ inputs.variant }}
+          page_size: ${{ inputs.page_size }}
+          feature_set: ${{ inputs.feature_set }}
+          nomount_commit: ${{ inputs.nomount_commit }}
+          susfs_commit: ${{ inputs.susfs_commit }}
+
+      - name: Upload Artifacts
+        id: kernel-artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.extract.outputs.file_name }}-AnyKernel3
+          path: ${{ github.workspace }}/AnyKernel3/**
+          if-no-files-found: ignore
+          compression-level: 9
+
+      - name: Write Build-verified only artifact metadata
+        if: success() && inputs.root_flavor != '' && inputs.root_flavor != 'none'
+        uses: ./.github/actions/build-metadata
+        with:
+          summary_base: ${{ steps.build-summary.outputs.summary_base }}
+          file_name: ${{ steps.extract.outputs.file_name }}
+          feature_set: ${{ inputs.feature_set }}
+          nomount_commit: ${{ inputs.nomount_commit }}
+          android_version: ${{ inputs.android_version }}
+          kernel_version: ${{ inputs.kernel_version }}
+          os_patch_level: ${{ inputs.os_patch_level }}
+          page_size: ${{ inputs.page_size }}
+
+      - name: Upload Build Summary + Metadata
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.extract.outputs.file_name }}-BuildInfo
+          path: |
+            /tmp/build-summary-${{ steps.build-summary.outputs.summary_base }}.md
+            ${{ github.workspace }}/built.config
+          if-no-files-found: warn
+          compression-level: 9
+ drivers/kernelsu/Kconfig
+          printf '\nCONFIG_KPM=y\nCONFIG_KALLSYMS=y\nCONFIG_KALLSYMS_ALL=y\n' >> wild_defconfig.fragment
+
       - name: Build Normal Kernel
         env:
           SOURCE_DATE_EPOCH: ${{ env.SOURCE_DATE_EPOCH }}
