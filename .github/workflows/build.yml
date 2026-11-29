@@ -126,6 +126,23 @@ jobs:
           rmz_version: "3.2.0" # Required when rm_cmd is 'rmz'
           testing: false
 
+      - name: Build pinned Nova KPM runtime
+        if: ${{ inputs.brand_name == 'meow' && inputs.version == 'android16-6.12' && (inputs.root_flavor == 'sukisu-ultra' || inputs.root_flavor == 'SukiSU-Ultra') }}
+        shell: bash
+        env:
+          KP_COMMIT: 1c5b608916357ac86a94cc736e235db1fac4a29d
+        run: |
+          set -euo pipefail
+          # Match Nova's kernel-only bridge ABI v2; release 0.14.0 uses v1.
+          git clone --no-checkout https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git nova-kpm
+          git -C nova-kpm checkout --detach "$KP_COMMIT"
+          test "$(git -C nova-kpm rev-parse HEAD)" = "$KP_COMMIT"
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-aarch64-linux-gnu cmake zlib1g-dev
+          make -C nova-kpm/kernel TARGET_COMPILE=aarch64-linux-gnu- CC='aarch64-linux-gnu-gcc -fno-stack-protector -mno-outline-atomics -fno-pic -fno-pie' kpimg -j2
+          cmake -S nova-kpm/tools -B nova-kpm/tools/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build nova-kpm/tools/build -j2
+
       - name: Setup more Swap (for LTO)
         uses: pierotofy/set-swap-space@master
         with:
@@ -431,32 +448,6 @@ jobs:
           grep -q '^config KPM$' drivers/kernelsu/Kconfig
           printf '\nCONFIG_KPM=y\nCONFIG_KALLSYMS=y\nCONFIG_KALLSYMS_ALL=y\n' >> wild_defconfig.fragment
 
-      - name: Build pinned Nova KPM runtime
-        if: ${{ inputs.brand_name == 'meow' && inputs.version == 'android16-6.12' && (inputs.root_flavor == 'sukisu-ultra' || inputs.root_flavor == 'SukiSU-Ultra') }}
-        shell: bash
-        env:
-          KP_COMMIT: 1c5b608916357ac86a94cc736e235db1fac4a29d
-        run: |
-          set -euo pipefail
-          # Match Nova's kernel-only bridge ABI v2; release 0.14.0 uses v1.
-          git clone --no-checkout https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git nova-kpm
-          git -C nova-kpm checkout --detach "$KP_COMMIT"
-          test "$(git -C nova-kpm rev-parse HEAD)" = "$KP_COMMIT"
-          python3 - <<'PY'
-          import pathlib, re
-          nova = pathlib.Path('kernel/SukiSU-Ultra/kernel/extension/kpm/bridge.h').read_text()
-          kp = pathlib.Path('nova-kpm/kernel/patch/sukisu/supercall.h').read_text()
-          for name in ('SUKISU_KPM_SUPERCALL_MAGIC', 'SUKISU_KPM_SUPERCALL_MAGIC2',
-                       'SUKISU_KPM_SUPERCALL_MAGIC3', 'SUKISU_KPM_ABI_VERSION'):
-              pattern = rf'^#define {name} (\S+)'
-              assert re.search(pattern, nova, re.M)[1] == re.search(pattern, kp, re.M)[1], name
-          PY
-          sudo apt-get update -qq
-          sudo apt-get install -y gcc-aarch64-linux-gnu cmake zlib1g-dev
-          make -C nova-kpm/kernel TARGET_COMPILE=aarch64-linux-gnu- kpimg -j2
-          cmake -S nova-kpm/tools -B nova-kpm/tools/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build nova-kpm/tools/build -j2
-
       - name: Build Normal Kernel
         env:
           SOURCE_DATE_EPOCH: ${{ env.SOURCE_DATE_EPOCH }}
@@ -489,6 +480,15 @@ jobs:
           KP_COMMIT: 1c5b608916357ac86a94cc736e235db1fac4a29d
         run: |
           set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re
+          nova = pathlib.Path('kernel/SukiSU-Ultra/kernel/extension/kpm/bridge.h').read_text()
+          kp = pathlib.Path('nova-kpm/kernel/patch/sukisu/supercall.h').read_text()
+          for name in ('SUKISU_KPM_SUPERCALL_MAGIC', 'SUKISU_KPM_SUPERCALL_MAGIC2',
+                       'SUKISU_KPM_SUPERCALL_MAGIC3', 'SUKISU_KPM_ABI_VERSION'):
+              pattern = rf'^#define {name} (\S+)'
+              assert re.search(pattern, nova, re.M)[1] == re.search(pattern, kp, re.M)[1], name
+          PY
           cfg=built.config
           grep -qx 'CONFIG_KPM=y' "$cfg"
           grep -qx 'CONFIG_ARM64_4K_PAGES=y' "$cfg"
