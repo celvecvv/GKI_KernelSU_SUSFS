@@ -98,8 +98,15 @@ runs:
         if [ "${{ inputs.page_size }}" = "16k" ]; then
           PAGE_SIZE_FLAGS+=(--page_size=16k)
         fi
+        KPM_BUILD_FLAGS=()
+        if [ "${{ inputs.version }}" = "android16-6.12" ] && grep -qx "CONFIG_KPM=y" common/wild_defconfig.fragment; then
+          # Match the device-validated November 18 KPM build.
+          # Keep current root, NoMount, networking and all feature fragments.
+          KPM_BUILD_FLAGS+=(--lto=none --notrim)
+        fi
         tools/bazel build \
           --config=fast \
+          "${KPM_BUILD_FLAGS[@]}" \
           "${PAGE_SIZE_FLAGS[@]}" \
           --defconfig_fragment=//common:wild_defconfig.fragment \
           //common:kernel_aarch64
