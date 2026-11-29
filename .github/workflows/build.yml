@@ -164,6 +164,18 @@ jobs:
           kernel_version: ${{ inputs.kernel_version }}
           os_patch_level: ${{ inputs.os_patch_level }}
 
+      - name: Pin meow to device-validated ACK r70 base
+        if: ${{ inputs.brand_name == 'meow' && inputs.version == 'android16-6.12' && inputs.sublevel == '69' && inputs.root_flavor == 'sukisu-ultra' }}
+        shell: bash
+        working-directory: ${{ github.workspace }}/kernel/common
+        run: |
+          set -euo pipefail
+          base=5fd39602326ec050bf53ae07528e1fe1ecefb531
+          git fetch --depth=1 https://android.googlesource.com/kernel/common "$base"
+          git checkout --detach "$base"
+          test "$(git rev-parse HEAD)" = "$base"
+          printf 'ACK base: %s\nHistorical device-tested KPM base: android16-6.12-2026-03_r70\n' "$base" > "${{ github.workspace }}/AnyKernel3/MEOW-BASE.txt"
+
       - name: Initialize Config Fragment
         uses: ./.github/actions/initialize-config-fragment
       - name: Spoof /proc/config.gz With Stock Config
