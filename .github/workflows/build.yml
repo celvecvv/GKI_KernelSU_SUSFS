@@ -507,6 +507,14 @@ jobs:
           match = re.search(r'map_start: (0x[0-9a-fA-F]+), max_size: (0x[0-9a-fA-F]+)', log)
           assert match, 'No map region reported by patcher'
           start, size = (int(x, 16) for x in match.groups())
+          # KernelPatch tools/patch.c:disable_pi_map intentionally changes this exact sequence.
+          pi_from = bytes.fromhex('E60316AAE7031F2A3411889A')
+          pi_to = bytes.fromhex('E60316AAE7031F2AF40309AA')
+          pi_offset = before.find(pi_from)
+          if pi_offset >= 0:
+              assert after[pi_offset:pi_offset+len(pi_to)] == pi_to, 'PI_MAP patch differs from pinned implementation'
+              after = after[:pi_offset] + pi_from + after[pi_offset+len(pi_to):]
+              print(f'PI_MAP patch verified at {pi_offset:#x}')
           changed = 0
           for offset in range(0, len(before), 4):
               a, b = before[offset:offset+4], after[offset:offset+4]
@@ -523,6 +531,22 @@ jobs:
           printf 'Nova KPM runtime source: %s\n' "$KP_COMMIT" > AnyKernel3/KPM-PROVENANCE.txt
           sha256sum nova-kpm/Image.unpatched AnyKernel3/Image >> AnyKernel3/KPM-PROVENANCE.txt
           cat nova-kpm/kpm-image-info.txt >> AnyKernel3/KPM-PROVENANCE.txt
+
+      - name: Preserve KPM build inputs and validation logs
+        if: ${{ always() && inputs.brand_name == 'meow' && inputs.version == 'android16-6.12' && (inputs.root_flavor == 'sukisu-ultra' || inputs.root_flavor == 'SukiSU-Ultra') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: meow-KPM-build-diagnostics
+          path: |
+            AnyKernel3/**
+            built.config
+            nova-kpm/Image.*
+            nova-kpm/patch.log
+            nova-kpm/kpm-image-info.txt
+            nova-kpm/kernel/kpimg
+            nova-kpm/tools/build/kptools
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Consolidated Build Summary
         id: build-summary
