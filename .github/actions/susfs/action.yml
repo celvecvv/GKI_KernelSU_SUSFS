@@ -324,6 +324,10 @@ runs:
         
         fs = common / "security/selinux/selinuxfs.c"
         source = fs.read_text()
+        if '#include "ss/services.h"' not in source:
+            include = '#include "security.h"'
+            assert source.count(include) == 1, "SELinux security header not found"
+            source = source.replace(include, include + '\n#include "ss/services.h"')
         call = "susfs_security_compute_av_user(ssid, tsid, tclass, &avd);"
         assert source.count(call) == 1, "Unexpected SUSFS access implementation"
         source = source.replace(call, call + "\n\trcu_read_lock();\n"
