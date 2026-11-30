@@ -458,6 +458,10 @@ jobs:
         run: |
           set -euo pipefail
           grep -q '^config KPM$' drivers/kernelsu/Kconfig
+          # OnePlus vendor usb_f_gsi exports its own rndis_* functions.
+          # Built-in f_rndis prevents that shared Wi-Fi/rmnet dependency loading.
+          sed -i '/^CONFIG_USB_CONFIGFS_RNDIS=/d; /^# CONFIG_USB_CONFIGFS_RNDIS is not set$/d' wild_defconfig.fragment
+          printf '\n# CONFIG_USB_CONFIGFS_RNDIS is not set\n' >> wild_defconfig.fragment
           printf '\nCONFIG_KPM=y\nCONFIG_KALLSYMS=y\nCONFIG_KALLSYMS_ALL=y\n' >> wild_defconfig.fragment
 
       - name: Build Normal Kernel
@@ -503,6 +507,9 @@ jobs:
           PY
           cfg=built.config
           grep -qx 'CONFIG_KPM=y' "$cfg"
+          grep -qx 'CONFIG_NOMOUNT=y' "$cfg"
+          ! grep -qx 'CONFIG_USB_F_RNDIS=y' "$cfg"
+          ! grep -qx 'CONFIG_USB_CONFIGFS_RNDIS=y' "$cfg"
           grep -qx 'CONFIG_ARM64_4K_PAGES=y' "$cfg"
           cp AnyKernel3/Image nova-kpm/Image.unpatched
           nova-kpm/tools/build/kptools -p -i nova-kpm/Image.unpatched -k nova-kpm/kernel/kpimg -o nova-kpm/Image.patched | tee nova-kpm/patch.log
