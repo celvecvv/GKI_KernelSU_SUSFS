@@ -311,6 +311,24 @@ runs:
         
         
         common = Path("kernel/common")
+        # Retain all native status updates, including the initial page generation.
+        status_path = common / "security/selinux/status.c"
+        status_source = subprocess.check_output(
+            ["git", "-C", str(common), "show", "HEAD:security/selinux/status.c"], text=True)
+        assert '#include "security.h"' in status_source
+        status_source = status_source.replace('#include "security.h"',
+                                              '#include "security.h"\n#include "ss/services.h"')
+        old_init = "status->policyload = 0;"
+        assert status_source.count(old_init) == 1
+        status_source = status_source.replace(old_init, """rcu_read_lock();
+                    {
+                        struct selinux_policy *policy = rcu_dereference(selinux_state.policy);
+                        status->policyload = policy ? policy->latest_granting : 0;
+                    }
+                    rcu_read_unlock();""")
+        status_path.write_text(status_source)
+        print("Restored native policy notifications and initialized the actual policy generation")
+        
         for relative, name in (("security/selinux/selinuxfs.c", "sel_open_handle_status"),
                                ("security/selinux/netlink.c", "selnl_notify"),
                                ("security/selinux/netlink.c", "selnl_notify_policyload")):
