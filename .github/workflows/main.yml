@@ -270,7 +270,7 @@ jobs:
           # FinaSU: susfs-integrated fork of the tiann restructure; pin tracks
           # the susfs4ksu v2.3 ABI era its supercall dispatch is written against.
           # master tip 06d71e8a (2026-11-16).
-          PIN_FINASU="1627e52fdaf1bb5eeeb6ae763eb15c18a111511e"
+          PIN_FINASU="652b7bc0849deb2ac49d84a208823cae72f338d3"
           # SUSFS (gitlab simonpunk/susfs4ksu): every gki-<family> branch moved
           # two commits (2026-11-06): "KernelSU: Sync with upstream" (the
           # 10_enable_susfs_for_ksu patch, +9 lines) and "kernel: ratelimit on
