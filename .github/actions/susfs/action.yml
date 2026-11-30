@@ -284,86 +284,53 @@ runs:
           fi
         done
 
-    - name: Restore native SELinux status and notifications for Meow FinaSU
+    - name: Normalize invalid SELinux attribute errors for Meow FinaSU
       if: inputs.root_flavor == 'finasu' && inputs.version == 'android16-6.12'
       shell: bash
       working-directory: ${{ github.workspace }}
       run: |
         python3 - <<'PY'
-        """Restore native SELinux status and notifications after SUSFS is applied."""
+        """Keep FinaSU's matched policy/status snapshot and normalize invalid attribute errors."""
         from pathlib import Path
-        import re
-        import subprocess
         
+        path = Path("kernel/FinaSU/kernel/feature/selinux_hide.c")
+        source = path.read_text()
+        include = '#include <linux/rcupdate.h>'
+        assert source.count(include) == 1
+        source = source.replace(include, include + '\n#include <linux/ktime.h>')
+        signature = 'KSU_SETPROCATTR_LINKAGE int __nocfi my_setprocattr(const char *name, void *value, size_t size)\n{'
+        assert source.count(signature) == 1
+        source = source.replace(signature, 'static int __nocfi meow_setprocattr_impl(const char *name, void *value, size_t size)\n{')
+        marker = '\n#ifdef KSU_SELINUX_HIDE_RUNTIME\nstatic int __nocfi my_inode_setxattr'
+        start = source.index('static int __nocfi meow_setprocattr_impl(')
+        brace = source.index('{', start)
+        depth = 1
+        end = brace + 1
+        while depth:
+            depth += (source[end] == '{') - (source[end] == '}')
+            end += 1
         
-        def function_span(source, name):
-            match = re.search(r"(?m)^(?:static\s+)?(?:int|void)\s+" + re.escape(name)
-                              + r"\s*\([^;{}]*\)\s*\{", source)
-            if not match:
-                raise RuntimeError(f"Function not found: {name}")
-            brace = source.index("{", match.start())
-            depth = 1
-            end = brace + 1
-            while depth:
-                depth += (source[end] == "{") - (source[end] == "}")
-                end += 1
-            return match.start(), end
+        wrapper = '''
         
+        KSU_SETPROCATTR_LINKAGE int __nocfi my_setprocattr(const char *name, void *value, size_t size)
+        {
+            /* Both invalid-context spellings retain EINVAL and a shared minimum latency.
+             * Valid transitions and permission denials retain the original handling.
+             * A preempted request already exceeds the budget and never waits further.
+             */
+            bool normalize = current_uid().val >= 10000 && READ_ONCE(ksu_selinux_hide_running);
+            u64 start_ns = normalize ? ktime_get_ns() : 0;
+            int result = meow_setprocattr_impl(name, value, size);
         
-        common = Path("kernel/common")
-        # Retain all native status updates, including the initial page generation.
-        status_path = common / "security/selinux/status.c"
-        status_source = subprocess.check_output(
-            ["git", "-C", str(common), "show", "HEAD:security/selinux/status.c"], text=True)
-        assert '#include "security.h"' in status_source
-        status_source = status_source.replace('#include "security.h"',
-                                              '#include "security.h"\n#include "ss/services.h"')
-        old_init = "status->policyload = 0;"
-        assert status_source.count(old_init) == 1
-        status_source = status_source.replace(old_init, """rcu_read_lock();
-                    {
-                        struct selinux_policy *policy = rcu_dereference(selinux_state.policy);
-                        status->policyload = policy ? policy->latest_granting : 0;
-                    }
-                    rcu_read_unlock();""")
-        status_path.write_text(status_source)
-        print("Restored native policy notifications and initialized the actual policy generation")
-        
-        for relative, name in (("security/selinux/selinuxfs.c", "sel_open_handle_status"),
-                               ("security/selinux/netlink.c", "selnl_notify"),
-                               ("security/selinux/netlink.c", "selnl_notify_policyload")):
-            path = common / relative
-            current = path.read_text()
-            stock = subprocess.check_output(["git", "-C", str(common), "show", f"HEAD:{relative}"], text=True)
-            start, end = function_span(current, name)
-            a, b = function_span(stock, name)
-            path.write_text(current[:start] + stock[a:b] + current[end:])
-            print(f"Restored native {name}")
-        
-        fs = common / "security/selinux/selinuxfs.c"
-        source = fs.read_text()
-        if '#include "ss/services.h"' not in source:
-            include = '#include "security.h"'
-            assert source.count(include) == 1, "SELinux security header not found"
-            source = source.replace(include, include + '\n#include "ss/services.h"')
-        call = "susfs_security_compute_av_user(ssid, tsid, tclass, &avd);"
-        assert source.count(call) == 1, "Unexpected SUSFS access implementation"
-        source = source.replace(call, call + "\n\trcu_read_lock();\n"
-                                "\tavd.seqno = rcu_dereference(selinux_state.policy)->latest_granting;\n"
-                                "\trcu_read_unlock();")
-        fs.write_text(source)
-        
-        hide = Path("kernel/FinaSU/kernel/feature/selinux_hide.c")
-        source = hide.read_text()
-        old = "    avd.seqno = 1;"
-        assert source.count(old) == 1, "Unexpected access sequence implementation"
-        source = source.replace(old, """    /* Access replies and the native status page share the live generation. */
-            rcu_read_lock();
-            avd.seqno = rcu_dereference(selinux_state.policy)->latest_granting;
-            rcu_read_unlock();""")
-        assert source.count("    hook_selinux_status_open();") == 1
-        source = source.replace("    hook_selinux_status_open();",
-                                "    /* Keep the native SELinux status-page handler. */")
-        hide.write_text(source)
-        print("FinaSU: native status page and current access sequence enabled")
+            if (normalize && result == -EINVAL) {
+                u64 deadline = start_ns + 5000;
+                while (ktime_get_ns() < deadline)
+                    cpu_relax();
+            }
+            return result;
+        }
+        '''
+        source = source[:end] + wrapper + source[end:]
+        path.write_text(source)
+        print("FinaSU: original status snapshot retained; invalid-context latency floor enabled")
         PY
