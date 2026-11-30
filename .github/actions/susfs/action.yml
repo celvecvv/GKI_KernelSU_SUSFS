@@ -283,3 +283,65 @@ runs:
             echo "[+] Stripped static from $f"
           fi
         done
+
+    - name: Restore native SELinux status and notifications for Meow FinaSU
+      if: inputs.root_flavor == 'finasu' && inputs.version == 'android16-6.12'
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        python3 - <<'PY'
+        """Restore native SELinux status and notifications after SUSFS is applied."""
+        from pathlib import Path
+        import re
+        import subprocess
+        
+        
+        def function_span(source, name):
+            match = re.search(r"(?m)^(?:static\s+)?(?:int|void)\s+" + re.escape(name)
+                              + r"\s*\([^;{}]*\)\s*\{", source)
+            if not match:
+                raise RuntimeError(f"Function not found: {name}")
+            brace = source.index("{", match.start())
+            depth = 1
+            end = brace + 1
+            while depth:
+                depth += (source[end] == "{") - (source[end] == "}")
+                end += 1
+            return match.start(), end
+        
+        
+        common = Path("kernel/common")
+        for relative, name in (("security/selinux/selinuxfs.c", "sel_open_handle_status"),
+                               ("security/selinux/netlink.c", "selnl_notify"),
+                               ("security/selinux/netlink.c", "selnl_notify_policyload")):
+            path = common / relative
+            current = path.read_text()
+            stock = subprocess.check_output(["git", "-C", str(common), "show", f"HEAD:{relative}"], text=True)
+            start, end = function_span(current, name)
+            a, b = function_span(stock, name)
+            path.write_text(current[:start] + stock[a:b] + current[end:])
+            print(f"Restored native {name}")
+        
+        fs = common / "security/selinux/selinuxfs.c"
+        source = fs.read_text()
+        call = "susfs_security_compute_av_user(ssid, tsid, tclass, &avd);"
+        assert source.count(call) == 1, "Unexpected SUSFS access implementation"
+        source = source.replace(call, call + "\n\trcu_read_lock();\n"
+                                "\tavd.seqno = rcu_dereference(selinux_state.policy)->latest_granting;\n"
+                                "\trcu_read_unlock();")
+        fs.write_text(source)
+        
+        hide = Path("kernel/FinaSU/kernel/feature/selinux_hide.c")
+        source = hide.read_text()
+        old = "    avd.seqno = 1;"
+        assert source.count(old) == 1, "Unexpected access sequence implementation"
+        source = source.replace(old, """    /* Access replies and the native status page share the live generation. */
+            rcu_read_lock();
+            avd.seqno = rcu_dereference(selinux_state.policy)->latest_granting;
+            rcu_read_unlock();""")
+        assert source.count("    hook_selinux_status_open();") == 1
+        source = source.replace("    hook_selinux_status_open();",
+                                "    /* Keep the native SELinux status-page handler. */")
+        hide.write_text(source)
+        print("FinaSU: native status page and current access sequence enabled")
+        PY
